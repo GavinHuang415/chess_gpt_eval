@@ -10,7 +10,7 @@ import subprocess
 import time
 import platform
 
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 from dataclasses import dataclass, field, asdict
 
 # NOTE: LLAMA AND NANOGPT ARE EXPERIMENTAL PLAYERS that most people won't need to use
@@ -20,6 +20,13 @@ from dataclasses import dataclass, field, asdict
 import gpt_query
 from conversation import Conversation
 from baseline_config import BaselineConfig
+from prompt_variations import (
+    FRESH_CHAT_VARIATIONS,
+    ILLEGAL_REMINDER_VARIATIONS,
+    format_illegal_reminder,
+    format_move_prompt,
+    format_movetext,
+)
 
 
 BASELINE_OPENING_MOVES = ("e4", "d4", "Nf3", "e3")
@@ -59,6 +66,7 @@ GAME_FIELDNAMES = [
     "game_id",
     "game_index",
     "model",
+    "prompt_variation",
     "temperature",
     "top_p",
     "max_tokens",
@@ -113,15 +121,6 @@ def parse_move_from_response(response: Optional[str]) -> Optional[str]:
         return None
     first_token = stripped.split()[0]
     return first_token.strip("`*\"'.,")
-
-
-def format_movetext(san_by_ply: list[str]) -> str:
-    parts = []
-    for i, san in enumerate(san_by_ply):
-        if i % 2 == 0:
-            parts.append(f"{i // 2 + 1}.")
-        parts.append(san)
-    return " ".join(parts)
 
 
 def generate_unique_game_id() -> str:
@@ -199,7 +198,7 @@ class GPTPlayer(Player):
     def __init__(
         self,
         model: str,
-        max_tokens: int = 10,
+        max_tokens: Optional[int] = None,
         system_message: Optional[str] = None,
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
@@ -334,11 +333,17 @@ def play_llm_ply(
     board: chess.Board,
     conversation: Conversation,
     config: BaselineConfig,
+    build_reminder_prompt: Optional[Callable[[list[str]], str]] = None,
 ) -> LegalMoveResult:
     """Repeatedly resample the LLM's move against the SAME conversation history (no
     escalating temperature, no telling the model its move was illegal -- the paper
     resamples the turn, it doesn't give feedback) until a legal move is produced or
-    config.max_illegal_retries is exhausted."""
+    config.max_illegal_retries is exhausted.
+
+    The exception is move_ilgrem, which passes `build_reminder_prompt`: after each
+    illegal attempt, this turn's user message is replaced by the prompt it builds from
+    the turn's illegal moves so far. The reworded message stays in the conversation."""
+    illegal_moves: list[str] = []
     illegal_count = 0
     api_error_count = 0
     rejected: list[str] = []
@@ -387,6 +392,11 @@ def play_llm_ply(
         illegal_count += 1
         rejected.append(response)
         print(f"Illegal move: {move_text!r}")
+
+        # An empty reply counts as illegal but leaves no move to list.
+        if build_reminder_prompt is not None and move_text:
+            illegal_moves.append(move_text)
+            conversation.replace_last_user(build_reminder_prompt(illegal_moves))
 
     return LegalMoveResult(
         illegal_attempts=illegal_count,
@@ -504,10 +514,16 @@ def play_baseline_game(
     if not is_mate:
         all_evals.append(eval_before)
 
-    prompt_text = load_baseline_prompt(config.prompt_path).format(
-        first_move=opening_move_san
-    )
-    conversation.add_user(prompt_text)
+    initial_prompt = load_baseline_prompt(config.prompt_path)
+    conversation.add_user(initial_prompt.format(first_move=opening_move_san))
+
+    def build_reminder_prompt(illegal_moves: list[str]) -> str:
+        reminder = format_illegal_reminder(san_by_ply[-1], illegal_moves)
+        # The first move prompt is embedded in the initial prompt; keep those
+        # instructions when rewording it.
+        if len(san_by_ply) == 1:
+            return initial_prompt.format(first_move=reminder)
+        return reminder
 
     ply_index = 1
     result = "*"
@@ -519,7 +535,17 @@ def play_baseline_game(
         eval_before, is_mate, mate_in = engine_player.evaluate(board)
         ply_start = time.time()
         usage_before_ply = gpt_query.usage_snapshot()
-        llm_result = play_llm_ply(llm_player, board, conversation, config)
+        llm_result = play_llm_ply(
+            llm_player,
+            board,
+            conversation,
+            config,
+            (
+                build_reminder_prompt
+                if config.prompt_variation in ILLEGAL_REMINDER_VARIATIONS
+                else None
+            ),
+        )
         ply_wall = time.time() - ply_start
         ply_usage = gpt_query.usage_snapshot().since(usage_before_ply)
 
@@ -617,8 +643,14 @@ def play_baseline_game(
         ply_start = time.time()
         decision = engine_player.analyse_and_select(board)
         board.push(decision.move_uci)
-        conversation.add_user(decision.move_san)
         san_by_ply.append(decision.move_san)
+        move_prompt = format_move_prompt(
+            config.prompt_variation, decision.move_san, san_by_ply
+        )
+        if config.prompt_variation in FRESH_CHAT_VARIATIONS:
+            conversation = Conversation()
+            move_prompt = initial_prompt.format(first_move=move_prompt)
+        conversation.add_user(move_prompt)
         if not decision.is_mate:
             all_evals.append(decision.eval_cp)
 
@@ -678,6 +710,7 @@ def play_baseline_game(
             "game_id": game_id,
             "game_index": game_index,
             "model": config.model,
+            "prompt_variation": config.prompt_variation,
             "temperature": config.temperature,
             "top_p": config.top_p,
             "max_tokens": config.max_tokens,
@@ -788,13 +821,10 @@ if __name__ == "__main__":
     # This is the single place to configure a baseline run. `model` has no default on
     # purpose -- set it to whatever chat model you want to evaluate.
     config = BaselineConfig(
-        model="claude-opus-5-5",
+        model="gpt-6.1-sol",
         base_url="https://tritonai-api.ucsd.edu/v1",
         stockfish_path=r"C:\Users\thelo\Downloads\Misc\stockfish-windows-x86-64-avx2\stockfish\stockfish-windows-x86-64-avx2.exe",
-        # gemini-3.6-flash spends part of its token budget on hidden reasoning before
-        # emitting the move, so the paper's max_tokens=10 (fine for classic chat
-        # models) starves it into an empty response. 300 leaves enough headroom.
-        max_tokens=10000,
-        num_games=1,
+        num_games=10,
+        prompt_variation="move_repeat",  # "baseline", "move_repeat", "move_ilgrem" or "fresh_chat"
     )
     run_baseline_experiment(config)

@@ -11,6 +11,13 @@ class Conversation:
     def add_user(self, content: str) -> None:
         self.messages.append({"role": "user", "content": content})
 
+    def replace_last_user(self, content: str) -> None:
+        """Reword the message awaiting a reply. Builds a new dict because earlier
+        snapshots share the old one."""
+        if not self.messages or self.messages[-1]["role"] != "user":
+            raise ValueError("The last message is not a user message")
+        self.messages[-1] = {"role": "user", "content": content}
+
     def add_assistant(self, content: str) -> None:
         self.messages.append({"role": "assistant", "content": content})
 

@@ -48,7 +48,10 @@ def _get_client(api_key: Optional[str] = None, base_url: Optional[str] = None) -
         with open("gpt_inputs/api_key.txt", "r") as f:
             resolved_key = f.read().strip()
 
-    client_kwargs = {"api_key": resolved_key}
+    # The SDK's default 600s timeout means a request the server silently drops stalls
+    # the whole run for 10 minutes before the retry; fail fast and retry instead. Kept
+    # above the slowest legitimate reasoning replies (~145s) so those aren't cut off.
+    client_kwargs = {"api_key": resolved_key, "timeout": 180}
     if base_url is not None:
         client_kwargs["base_url"] = base_url
 
@@ -124,7 +127,7 @@ def get_chat_response(
     model: str,
     temperature: float,
     top_p: float,
-    max_tokens: int,
+    max_tokens: Optional[int],
     system_message: Optional[str] = None,
     base_url: Optional[str] = None,
     api_key: Optional[str] = None,
@@ -149,8 +152,9 @@ def get_chat_response(
         "messages": full_messages,
         "temperature": temperature,
         "top_p": top_p,
-        "max_tokens": max_tokens,
     }
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
 
     # with_raw_response exposes the HTTP headers (for the cost) alongside the body
     create = client.chat.completions.with_raw_response.create

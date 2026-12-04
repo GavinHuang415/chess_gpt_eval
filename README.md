@@ -4,7 +4,7 @@ There has recently been some buzz about the ability of GPT-3.5-turbo-instruct's 
 
 **Baseline replication**
 
-`main.py`'s `__main__` block runs the baseline procedure from Kuo, Hsueh & Tsai (2023), "Large Language Models on the Chessboard": the LLM plays Black against Stockfish (White), White's opening move is randomly chosen from `{e4, d4, Nf3, e3}`, moves are exchanged as a real multi-turn chat conversation in SAN, Stockfish samples its move from its top 3 candidates each turn (recording its centipawn evaluation of White's advantage along the way), and the LLM gets up to 10 consecutive illegal-move retries (resampled against the same conversation history, not shown its own rejected moves) before the game is terminated.
+`main.py`'s `__main__` block runs the baseline procedure from Kuo, Hsueh & Tsai (2023), "Large Language Models on the Chessboard": the LLM plays Black against Stockfish (White), White's opening move is randomly chosen from `{e4, d4, Nf3, e3}`, moves are exchanged as a real multi-turn chat conversation in SAN, Stockfish samples its move from its top 3 candidates each turn (recording its centipawn evaluation of White's advantage along the way), and the LLM gets up to 10 consecutive illegal-move retries (resampled against the same conversation history, not shown its own rejected moves, except in the `move_ilgrem` prompt variation) before the game is terminated.
 
 - Set up:
   - `pip install -r requirements.txt`.

@@ -2,6 +2,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from prompt_variations import PROMPT_VARIATIONS
+
 
 @dataclass
 class BaselineConfig:
@@ -14,7 +16,10 @@ class BaselineConfig:
     num_games: int = 10
     temperature: float = 1.0
     top_p: float = 0.9
-    max_tokens: int = 10
+    # None omits max_tokens from the request so the provider's own output cap applies.
+    # The paper used 10, but reasoning models spend that on hidden thinking and return
+    # an empty reply.
+    max_tokens: Optional[int] = None
     max_illegal_retries: int = 10
 
     system_message: Optional[str] = None
@@ -39,13 +44,23 @@ class BaselineConfig:
     log_dir: str = "logs/baseline"
     prompt_path: str = "gpt_inputs/baseline_prompt.txt"
 
+    # Which of the paper's prompt variations to use; see prompt_variations.py.
+    prompt_variation: str = "baseline"
+
     run_id: Optional[str] = None
 
     def __post_init__(self):
         if not self.model:
             raise ValueError("BaselineConfig.model must be set explicitly")
+        if self.prompt_variation not in PROMPT_VARIATIONS:
+            raise ValueError(
+                f"Unknown prompt_variation {self.prompt_variation!r}; "
+                f"choose from {PROMPT_VARIATIONS}"
+            )
         if self.run_id is None:
-            self.run_id = f"{self.model_slug()}_{int(time.time())}"
+            self.run_id = (
+                f"{self.model_slug()}_{self.prompt_variation}_{int(time.time())}"
+            )
 
     def model_slug(self) -> str:
         return self.model.replace(".", "_").replace("/", "_")
