@@ -65,6 +65,12 @@ MOVE_PROMPT_FORMATTERS: dict[str, Callable[[str, list[str]], str]] = {
 # Variations that discard the chat history and resend the initial prompt every turn.
 FRESH_CHAT_VARIATIONS = frozenset({"fresh_chat"})
 
+# Variations whose replies may start with a move number ("3... e6"), which is skipped
+# before reading the move. A fresh chat's only example of a reply format is the
+# numbered "Previous Moves" record, so models continue it scoresheet-style; the
+# other variations keep the paper's strict first-token rule.
+MOVE_NUMBER_PREFIX_VARIATIONS = frozenset({"fresh_chat"})
+
 # Variations that tell the model which moves it already tried illegally this turn.
 ILLEGAL_REMINDER_VARIATIONS = frozenset({"move_ilgrem"})
 

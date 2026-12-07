@@ -27,6 +27,9 @@ from tenacity import (
 # aren't threaded through BaselineConfig
 DEFAULT_MAX_TOKENS = 10
 
+# Per-request timeout for DeepSeek models; every other model keeps the client's 180s.
+DEEPSEEK_TIMEOUT_SECONDS = 600
+
 _clients: dict[tuple[Optional[str], Optional[str]], OpenAI] = {}
 
 
@@ -155,6 +158,10 @@ def get_chat_response(
     }
     if max_tokens is not None:
         kwargs["max_tokens"] = max_tokens
+    # DeepSeek routinely reasons for 2+ minutes per move, so the client's 180s timeout
+    # cut off replies that were still coming and restarted them from scratch.
+    if "deepseek" in model.lower():
+        kwargs["timeout"] = DEEPSEEK_TIMEOUT_SECONDS
 
     # with_raw_response exposes the HTTP headers (for the cost) alongside the body
     create = client.chat.completions.with_raw_response.create

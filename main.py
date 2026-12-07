@@ -4,6 +4,7 @@ import os
 import csv
 import json
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -23,6 +24,7 @@ from baseline_config import BaselineConfig
 from prompt_variations import (
     FRESH_CHAT_VARIATIONS,
     ILLEGAL_REMINDER_VARIATIONS,
+    MOVE_NUMBER_PREFIX_VARIATIONS,
     format_illegal_reminder,
     format_move_prompt,
     format_movetext,
@@ -109,14 +111,25 @@ def load_baseline_prompt(path: str) -> str:
         return f.read()
 
 
-def parse_move_from_response(response: Optional[str]) -> Optional[str]:
+# A move number with any wrapping punctuation before it ("**3... e6**" -> "e6**")
+MOVE_NUMBER_PREFIX = re.compile(r"^[`*\"']*\d+\s*(?:\.+|…)\s*")
+
+
+def parse_move_from_response(
+    response: Optional[str], allow_move_number: bool = False
+) -> Optional[str]:
     """Strict parsing matching the paper's prompt instruction to reply with only the
     move: take the first whitespace-delimited token, and strip stray wrapping
     punctuation some chat models add (backticks, quotes, asterisks, trailing periods).
-    A chatty response counts as illegal, since that's what IMR is meant to measure."""
+    A chatty response counts as illegal, since that's what IMR is meant to measure.
+
+    With `allow_move_number`, a leading move number ("3... e6", "3. e4", "3...e6") is
+    skipped first, so the move after it is read instead."""
     if response is None:
         return None
     stripped = response.strip()
+    if allow_move_number:
+        stripped = MOVE_NUMBER_PREFIX.sub("", stripped, count=1)
     if not stripped:
         return None
     first_token = stripped.split()[0]
@@ -362,7 +375,10 @@ def play_llm_ply(
             api_error_count += 1
             continue
 
-        move_text = parse_move_from_response(response)
+        move_text = parse_move_from_response(
+            response,
+            allow_move_number=config.prompt_variation in MOVE_NUMBER_PREFIX_VARIATIONS,
+        )
 
         if move_text in RESIGNATION_TOKENS:
             return LegalMoveResult(
@@ -821,10 +837,10 @@ if __name__ == "__main__":
     # This is the single place to configure a baseline run. `model` has no default on
     # purpose -- set it to whatever chat model you want to evaluate.
     config = BaselineConfig(
-        model="gpt-6.1-sol",
+        model="gemini-3.8-flash",
         base_url="https://tritonai-api.ucsd.edu/v1",
         stockfish_path=r"C:\Users\thelo\Downloads\Misc\stockfish-windows-x86-64-avx2\stockfish\stockfish-windows-x86-64-avx2.exe",
-        num_games=10,
-        prompt_variation="move_repeat",  # "baseline", "move_repeat", "move_ilgrem" or "fresh_chat"
+        num_games=50,
+        prompt_variation="fresh_chat",  # "baseline", "move_repeat", "move_ilgrem" or "fresh_chat"
     )
     run_baseline_experiment(config)
