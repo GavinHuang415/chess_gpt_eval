@@ -3,6 +3,7 @@ import tiktoken
 
 # for hugging face inference endpoints for codellama
 import requests
+import httpx
 
 from dataclasses import dataclass, replace
 from typing import Optional
@@ -27,8 +28,13 @@ from tenacity import (
 # aren't threaded through BaselineConfig
 DEFAULT_MAX_TOKENS = 10
 
-# Per-request timeout for DeepSeek models; every other model keeps the client's 180s.
-DEEPSEEK_TIMEOUT_SECONDS = 600
+# Replies are streamed, and a request only times out when the server sends NOTHING for
+# this many seconds. A model that is still thinking keeps sending chunks, so it is never
+# cut off however long it reasons; only a genuinely stalled request is retried. Set
+# STREAM_RESPONSES = False to go back to the old single-shot requests.
+STREAM_RESPONSES = True
+STREAM_IDLE_TIMEOUT_SECONDS = 90
+STREAM_CONNECT_TIMEOUT_SECONDS = 30
 
 _clients: dict[tuple[Optional[str], Optional[str]], OpenAI] = {}
 
@@ -99,8 +105,7 @@ def usage_snapshot() -> Usage:
     return replace(_usage_totals)
 
 
-def _record_usage(raw_response, completion) -> None:
-    usage = getattr(completion, "usage", None)
+def _record_usage(raw_response, usage) -> None:
     if usage is not None:
         _usage_totals.prompt_tokens += usage.prompt_tokens or 0
         _usage_totals.completion_tokens += usage.completion_tokens or 0
@@ -118,11 +123,39 @@ def _record_usage(raw_response, completion) -> None:
     _usage_totals.cost = (_usage_totals.cost or 0.0) + cost
 
 
+def _read_stream(raw_response):
+    """Drain a streamed chat completion. Returns (reply text or None, usage or None).
+    Every chunk counts as activity, including reasoning-only and keep-alive chunks, so
+    the idle timeout fires only when the server has gone silent."""
+    stream = raw_response.parse()
+    parts: list[str] = []
+    usage = None
+    try:
+        for chunk in stream:
+            if getattr(chunk, "usage", None) is not None:
+                usage = chunk.usage
+            for choice in chunk.choices or []:
+                content = getattr(choice.delta, "content", None)
+                if content:
+                    parts.append(content)
+    finally:
+        stream.close()
+    return ("".join(parts) if parts else None), usage
+
+
 @retry(
     wait=wait_random_exponential(min=1, max=60),
     stop=stop_after_attempt(6),
     retry=retry_if_exception_type(
-        (RateLimitError, APIConnectionError, APITimeoutError, InternalServerError)
+        (
+            RateLimitError,
+            APIConnectionError,
+            APITimeoutError,
+            InternalServerError,
+            # raised directly by httpx when a stream goes silent or drops mid-reply
+            httpx.TimeoutException,
+            httpx.RemoteProtocolError,
+        )
     ),
 )
 def get_chat_response(
@@ -158,10 +191,14 @@ def get_chat_response(
     }
     if max_tokens is not None:
         kwargs["max_tokens"] = max_tokens
-    # DeepSeek routinely reasons for 2+ minutes per move, so the client's 180s timeout
-    # cut off replies that were still coming and restarted them from scratch.
-    if "deepseek" in model.lower():
-        kwargs["timeout"] = DEEPSEEK_TIMEOUT_SECONDS
+    if STREAM_RESPONSES:
+        kwargs["stream"] = True
+        kwargs["stream_options"] = {"include_usage": True}
+        # httpx's read timeout is the gap allowed between chunks, not the total time,
+        # so there is no overall limit on how long a model may think.
+        kwargs["timeout"] = httpx.Timeout(
+            STREAM_IDLE_TIMEOUT_SECONDS, connect=STREAM_CONNECT_TIMEOUT_SECONDS
+        )
 
     # with_raw_response exposes the HTTP headers (for the cost) alongside the body
     create = client.chat.completions.with_raw_response.create
@@ -182,10 +219,13 @@ def get_chat_response(
         kwargs.pop("top_p", None)
         raw_response = create(**kwargs)
 
-    completion = raw_response.parse()
-    _record_usage(raw_response, completion)
-
-    response = completion.choices[0].message.content
+    if STREAM_RESPONSES:
+        response, usage = _read_stream(raw_response)
+    else:
+        completion = raw_response.parse()
+        usage = getattr(completion, "usage", None)
+        response = completion.choices[0].message.content
+    _record_usage(raw_response, usage)
 
     record_messages(
         full_messages + [{"role": "assistant", "content": response}], model
